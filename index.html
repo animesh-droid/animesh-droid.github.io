@@ -28,6 +28,8 @@ button,.btn{font:inherit;min-height:44px;padding:8px 14px;border:1px solid #b9c7
 label{display:block;margin-top:10px;font-size:14px}
 input{width:100%;font:inherit;padding:10px;border:1px solid #b9c7c0;border-radius:8px}
 #warn{border-color:#a32d2d}
+#left{margin-bottom:10px}
+summary{padding:10px 0;cursor:pointer}
 #err{color:#a32d2d;min-height:24px;font-size:14px}
 </style>
 </head>
@@ -54,6 +56,7 @@ input{width:100%;font:inherit;padding:10px;border:1px solid #b9c7c0;border-radiu
     </div>
   </div>
   <div id="list"></div>
+  <details id="left" hidden><summary></summary><div id="leftList"></div></details>
 
   <form id="form" class="card" novalidate>
     <strong id="formTitle">Add customer</strong>
@@ -65,6 +68,10 @@ input{width:100%;font:inherit;padding:10px;border:1px solid #b9c7c0;border-radiu
       <div class="small">Months before this keep the old amount. To correct a mistake, choose the first month.</div>
     </div>
     <label for="start">First month to charge</label><input id="start" type="month">
+    <div id="stopBox" hidden>
+      <label for="stop">Stop charging from (optional)</label><input id="stop" type="month">
+      <div class="small">If the customer has left, choose the first month not to charge. Their history and old dues stay.</div>
+    </div>
     <div id="err" aria-live="polite"></div>
     <div class="acts">
       <button class="main" type="submit">Save</button>
@@ -114,7 +121,7 @@ function cleanOne(p){
   for(const [k,v] of Object.entries(p.paid||{})) if(okMonth(k)&&Number(v)>=0) paid[k]=Number(v);
   for(const [k,v] of Object.entries(p.rates||{})) if(okMonth(k)&&Number(v)>0) rates[k]=Number(v);
   if(!Object.keys(rates).length) rates[p.start]=amount;
-  return {id:String(p.id||newId()),name:String(p.name),phone:mobile(p.phone)||String(p.phone||''),amount,start:p.start,paid,rates};
+  return {id:String(p.id||newId()),name:String(p.name),phone:mobile(p.phone)||String(p.phone||''),amount,start:p.start,stop:okMonth(p.stop)?p.stop:'',paid,rates};
 }
 function cleanBackup(list){
   if(!Array.isArray(list)) throw new Error('Not a backup');
@@ -147,9 +154,11 @@ function change(fn){
 
 let people=[], view=now(), editing=null;
 
+// stop is the first month not to charge, or '' for a customer who has not left.
+const stopped=(p,month)=>Boolean(p.stop)&&month>=p.stop;
 function unpaid(p){
   const out=[], last=view<now()?view:now();
-  for(let k=p.start;k<=last;k=shift(k,1)) if(p.paid[k]==null) out.push(k);
+  for(let k=p.start;k<=last&&!stopped(p,k);k=shift(k,1)) if(p.paid[k]==null) out.push(k);
   return out;
 }
 const owed=p=>unpaid(p).reduce((s,k)=>s+rate(p,k),0);
@@ -166,7 +175,12 @@ function draw(){
   $('due').textContent=rs(active.reduce((s,p)=>s+owed(p),0));
   $('warn').hidden=!damaged().length;
   $('list').replaceChildren();
-  if(!active.length) $('list').append(el('p','small','No customers in this month. Add one below.'));
+  // Customers who have left and have nothing due or paid this month go in their own list.
+  const gone=active.filter(p=>stopped(p,view)&&!owed(p)&&p.paid[view]==null);
+  $('left').hidden=!gone.length;
+  $('left').firstChild.textContent='Stopped customers ('+gone.length+')';
+  $('leftList').replaceChildren();
+  if(active.length===gone.length) $('list').append(el('p','small','No customers in this month. Add one below.'));
   active.forEach(p=>{
     const months=unpaid(p), total=owed(p), phone=mobile(p.phone), isPaid=p.paid[view]!=null;
     const card=el('div','card'), row=el('div','row'), info=el('div','info'), acts=el('div','acts');
@@ -182,7 +196,10 @@ function draw(){
         else if(q.paid[view]==null) q.paid[view]=rate(q,view);
       });
     };
-    row.append(info,pay);
+    row.append(info);
+    if(isPaid||!stopped(p,view)) row.append(pay);
+    if(p.stop) info.append(el('div','small',(stopped(p,view)?'Stopped':'Stops')+' from '+label(p.stop)+
+      (stopped(p,view)&&total?'. To mark old dues paid, go to '+months.map(label).join(', ')+'.':'')));
     if(total&&phone){
       const msg='Namaste '+p.name+', '+rs(total)+' is due for '+months.map(label).join(', ')+'. Please pay when convenient. Thank you.';
       const a=el('a','btn','WhatsApp reminder');
@@ -193,11 +210,12 @@ function draw(){
     const edit=el('button','','Edit'), del=el('button','','Delete');
     edit.onclick=()=>startEdit(p);
     del.onclick=()=>{
-      if(!confirm('Delete '+p.name+' and all payment history?')) return;
+      if(!confirm('Delete '+p.name+' and all payment history? If they have left, cancel this and use Edit to stop charging them.')) return;
       const ok=change(list=>{const i=list.findIndex(x=>x.id===p.id); if(i>=0) list.splice(i,1)});
       if(ok&&editing&&editing.id===p.id) resetForm();
     };
-    acts.append(edit,del); card.append(row,acts); $('list').append(card);
+    acts.append(edit,del); card.append(row,acts);
+    $(gone.includes(p)?'leftList':'list').append(card);
   });
 }
 function startEdit(p){
@@ -205,33 +223,37 @@ function startEdit(p){
   $('formTitle').textContent='Edit customer';
   $('name').value=p.name; $('phone').value=p.phone;
   $('amount').value=p.amount; $('start').value=p.start;
+  $('stop').value=p.stop; $('stopBox').hidden=false;
   $('from').value=now()<p.start?p.start:now(); $('fromBox').hidden=true;
   $('cancel').hidden=false;
   $('form').scrollIntoView();
 }
 function resetForm(){
   editing=null; $('form').reset(); $('start').value=view;
-  $('formTitle').textContent='Add customer'; $('cancel').hidden=true; $('fromBox').hidden=true; $('err').textContent='';
+  $('formTitle').textContent='Add customer'; $('cancel').hidden=true; $('fromBox').hidden=true; $('stopBox').hidden=true; $('err').textContent='';
 }
 const newAmount=()=>editing&&Math.round(Number($('amount').value))!==editing.amount;
 $('form').oninput=()=>{$('err').textContent=''; $('fromBox').hidden=!newAmount()};
 $('form').onsubmit=e=>{
   e.preventDefault();
   const name=$('name').value.trim(), raw=$('phone').value.trim();
-  const phone=mobile(raw), amount=Math.round(Number($('amount').value)), start=$('start').value, from=$('from').value;
+  const phone=mobile(raw), amount=Math.round(Number($('amount').value)), start=$('start').value, from=$('from').value, stop=$('stop').value;
   if(!name) return $('err').textContent='Enter a name.';
   if(raw&&!phone) return $('err').textContent='Check the mobile number. It should have 10 digits, with or without +91.';
   if(!(amount>0)) return $('err').textContent='Enter an amount above zero.';
   if(!okMonth(start)) return $('err').textContent='Choose the first month, like 2026-12.';
   if(newAmount()&&!okMonth(from)) return $('err').textContent='Choose the month the new amount applies from.';
+  if(stop&&!okMonth(stop)) return $('err').textContent='Choose the month to stop charging from, like 2027-01.';
+  if(stop&&stop<=start) return $('err').textContent='The month to stop charging must be after the first month.';
   let gone=false;
   const ok=change(list=>{
-    if(!editing) return list.push({id:newId(),name,phone,amount,start,paid:{},rates:{[start]:amount}});
+    if(!editing) return list.push({id:newId(),name,phone,amount,start,stop:'',paid:{},rates:{[start]:amount}});
     const q=list.find(x=>x.id===editing.id);
     if(!q) return gone=true;
     if(name!==editing.name) q.name=name;
     if(phone!==editing.phone) q.phone=phone;
     if(start!==editing.start) q.start=start;
+    if(stop!==editing.stop) q.stop=stop;
     if(newAmount()) setRate(q,from,amount);
   });
   if(gone) return $('err').textContent='This customer was deleted in another window. Press Cancel to add them again.';
