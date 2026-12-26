@@ -30,6 +30,8 @@ input{width:100%;font:inherit;padding:10px;border:1px solid #b9c7c0;border-radiu
 #warn{border-color:#a32d2d}
 #left{margin-bottom:10px}
 summary{padding:10px 0;cursor:pointer}
+.foot{text-align:center}
+.foot a{display:inline-block;padding:12px;font-size:14px;color:#0F6E56}
 #err{color:#a32d2d;min-height:24px;font-size:14px}
 </style>
 </head>
@@ -88,6 +90,7 @@ summary{padding:10px 0;cursor:pointer}
       <input id="file" type="file" accept=".json,application/json" hidden>
     </div>
   </div>
+  <div class="foot"><a href="privacy.html">Privacy policy</a></div>
 </main>
 <script>
 const KEY='monthly-dues-v1', BAD='monthly-dues-damaged', $=id=>document.getElementById(id);
@@ -257,7 +260,10 @@ $('form').onsubmit=e=>{
     if(newAmount()) setRate(q,from,amount);
   });
   if(gone) return $('err').textContent='This customer was deleted in another window. Press Cancel to add them again.';
-  if(ok) resetForm();
+  if(!ok) return;
+  // Go to the customer's first month if it is later than the one on screen, so they are not hidden.
+  if(start>view){view=start;draw()}
+  resetForm();
 };
 $('cancel').onclick=resetForm;
 $('prev').onclick=()=>{view=shift(view,-1);draw()};
