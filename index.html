@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#0F6E56">
+<title>Monthly Dues</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-512.png">
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:16px/1.5 system-ui,sans-serif;background:#f3f6f4;color:#17211d}
+header{background:#0F6E56;color:#fff;padding:16px}
+h1{font-size:20px;margin:0 0 8px}
+main{max-width:600px;margin:auto;padding:16px}
+.bar,.row,.acts{display:flex;align-items:center;gap:8px}
+.bar{justify-content:space-between}
+button,.btn{font:inherit;min-height:44px;padding:8px 14px;border:1px solid #b9c7c0;border-radius:8px;background:#fff;color:#17211d;text-decoration:none;cursor:pointer}
+.main{background:#0F6E56;color:#fff;border-color:#0F6E56}
+.totals{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:16px}
+.card{background:#fff;border:1px solid #dce4e0;border-radius:12px;padding:14px;margin-bottom:10px}
+.totals .card{margin:0}
+.big{font-size:24px;font-weight:600}
+.small{font-size:14px;color:#52615a}
+.info{flex:1;min-width:0;overflow-wrap:anywhere}
+.acts{margin-top:10px;flex-wrap:wrap}
+.paid{background:#dff3e8;color:#085041}
+label{display:block;margin-top:10px;font-size:14px}
+input{width:100%;font:inherit;padding:10px;border:1px solid #b9c7c0;border-radius:8px}
+#err{color:#a32d2d;min-height:24px;font-size:14px}
+</style>
+</head>
+<body>
+<header>
+  <h1>Monthly Dues</h1>
+  <div class="bar">
+    <button id="prev" aria-label="Previous month">‹</button>
+    <strong id="month"></strong>
+    <button id="next" aria-label="Next month">›</button>
+  </div>
+</header>
+<main>
+  <div class="totals">
+    <div class="card"><div class="small">Collected</div><div class="big" id="got"></div></div>
+    <div class="card"><div class="small">Pending, with old dues</div><div class="big" id="due"></div></div>
+  </div>
+  <div id="list"></div>
+
+  <form id="form" class="card" novalidate>
+    <strong id="formTitle">Add customer</strong>
+    <label for="name">Name</label><input id="name" autocomplete="off">
+    <label for="phone">WhatsApp number (10 digits, optional)</label><input id="phone" type="tel">
+    <label for="amount">Monthly amount (₹)</label><input id="amount" type="number" min="1" inputmode="numeric">
+    <label for="start">First month to charge</label><input id="start" type="month">
+    <div id="err" aria-live="polite"></div>
+    <div class="acts">
+      <button class="main" type="submit">Save</button>
+      <button type="button" id="cancel" hidden>Cancel</button>
+    </div>
+  </form>
+
+  <div class="card">
+    <strong>Backup</strong>
+    <p class="small">Records stay only on this phone. Save a backup every week.</p>
+    <div class="acts">
+      <button id="backup">Save backup</button>
+      <button id="restore">Restore</button>
+      <input id="file" type="file" accept=".json,application/json" hidden>
+    </div>
+  </div>
+</main>
+<script>
+const KEY='monthly-dues-v1', $=id=>document.getElementById(id);
+const monthKey=d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0');
+const shift=(k,n)=>{const [y,m]=k.split('-').map(Number);return monthKey(new Date(y,m-1+n,1))};
+const label=k=>{const [y,m]=k.split('-').map(Number);return new Date(y,m-1,1).toLocaleDateString('en-IN',{month:'long',year:'numeric'})};
+const rs=n=>'₹'+Math.round(n).toLocaleString('en-IN');
+const okMonth=k=>/^20\d\d-(0[1-9]|1[0-2])$/.test(k);
+
+function clean(list){
+  if(!Array.isArray(list)) throw new Error('Not a backup');
+  return list.map(p=>{
+    const amount=Math.round(Number(p.amount));
+    if(!p.name||!(amount>0)||!okMonth(p.start)) throw new Error('Bad record');
+    const paid={};
+    for(const [k,v] of Object.entries(p.paid||{})) if(okMonth(k)&&Number(v)>=0) paid[k]=Number(v);
+    return {name:String(p.name),phone:String(p.phone||'').replace(/\D/g,'').slice(-10),amount,start:p.start,paid};
+  });
+}
+function load(){try{return clean(JSON.parse(localStorage.getItem(KEY)||'[]'))}catch{return []}}
+function save(){try{localStorage.setItem(KEY,JSON.stringify(people))}catch{alert('Could not save. Check your phone storage.')}}
+
+let people=load(), view=monthKey(new Date()), editing=null;
+
+function unpaid(p){
+  const out=[];
+  for(let k=p.start;k<=view;k=shift(k,1)) if(p.paid[k]==null) out.push(k);
+  return out;
+}
+function el(tag,cls,text){
+  const e=document.createElement(tag);
+  if(cls) e.className=cls;
+  if(text!=null) e.textContent=text;
+  return e;
+}
+function draw(){
+  const active=people.filter(p=>p.start<=view);
+  $('month').textContent=label(view);
+  $('got').textContent=rs(active.reduce((s,p)=>s+(p.paid[view]||0),0));
+  $('due').textContent=rs(active.reduce((s,p)=>s+unpaid(p).length*p.amount,0));
+  $('list').replaceChildren();
+  if(!active.length) $('list').append(el('p','small','No customers in this month. Add one below.'));
+  active.forEach(p=>{
+    const months=unpaid(p), total=months.length*p.amount, isPaid=p.paid[view]!=null;
+    const card=el('div','card'), row=el('div','row'), info=el('div','info'), acts=el('div','acts');
+    info.append(el('strong','',p.name),
+      el('div','small',rs(p.amount)+' a month'+(total?' · '+rs(total)+' due':'')));
+    const pay=el('button',isPaid?'paid':'main',isPaid?'Paid ✓':'Mark paid');
+    pay.onclick=()=>{
+      if(isPaid){ if(!confirm('Undo this payment?')) return; delete p.paid[view]; }
+      else p.paid[view]=p.amount;
+      save(); draw();
+    };
+    row.append(info,pay);
+    if(total&&p.phone){
+      const msg='Namaste '+p.name+', '+rs(total)+' is due for '+months.map(label).join(', ')+'. Please pay when convenient. Thank you.';
+      const a=el('a','btn','WhatsApp reminder');
+      a.href='https://wa.me/91'+p.phone+'?text='+encodeURIComponent(msg);
+      a.target='_blank'; a.rel='noopener';
+      acts.append(a);
+    }
+    const edit=el('button','','Edit'), del=el('button','','Delete');
+    edit.onclick=()=>startEdit(p);
+    del.onclick=()=>{
+      if(!confirm('Delete '+p.name+' and all payment history?')) return;
+      people=people.filter(x=>x!==p);
+      if(editing===p) resetForm();
+      save(); draw();
+    };
+    acts.append(edit,del); card.append(row,acts); $('list').append(card);
+  });
+}
+function startEdit(p){
+  editing=p;
+  $('formTitle').textContent='Edit customer';
+  $('name').value=p.name; $('phone').value=p.phone;
+  $('amount').value=p.amount; $('start').value=p.start;
+  $('cancel').hidden=false;
+  $('form').scrollIntoView();
+}
+function resetForm(){
+  editing=null; $('form').reset(); $('start').value=view;
+  $('formTitle').textContent='Add customer'; $('cancel').hidden=true; $('err').textContent='';
+}
+$('form').oninput=()=>{$('err').textContent=''};
+$('form').onsubmit=e=>{
+  e.preventDefault();
+  const name=$('name').value.trim(), raw=$('phone').value.replace(/\D/g,'');
+  const phone=raw.slice(-10), amount=Math.round(Number($('amount').value)), start=$('start').value;
+  if(!name) return $('err').textContent='Enter a name.';
+  if(raw&&!/^[6-9]\d{9}$/.test(phone)) return $('err').textContent='Enter a valid 10-digit mobile number.';
+  if(!(amount>0)) return $('err').textContent='Enter an amount above zero.';
+  if(!okMonth(start)) return $('err').textContent='Choose the first month, like 2026-12.';
+  if(editing) Object.assign(editing,{name,phone,amount,start});
+  else people.push({name,phone,amount,start,paid:{}});
+  save(); resetForm(); draw();
+};
+$('cancel').onclick=resetForm;
+$('prev').onclick=()=>{view=shift(view,-1);draw()};
+$('next').onclick=()=>{view=shift(view,1);draw()};
+$('backup').onclick=()=>{
+  const url=URL.createObjectURL(new Blob([JSON.stringify(people)],{type:'application/json'}));
+  const a=el('a'); a.href=url; a.download='monthly-dues-backup.json';
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),5000);
+};
+$('restore').onclick=()=>$('file').click();
+$('file').onchange=async e=>{
+  const f=e.target.files[0]; if(!f) return;
+  try{
+    const list=clean(JSON.parse(await f.text()));
+    if(confirm('Replace current records with '+list.length+' customers?')){people=list;save();resetForm();draw()}
+  }catch{alert('This is not a valid backup file.')}
+  e.target.value='';
+};
+if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(()=>{});
+resetForm(); draw();
+</script>
+</body>
+</html>
