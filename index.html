@@ -31,6 +31,10 @@ input{width:100%;font:inherit;padding:10px;border:1px solid #b9c7c0;border-radiu
 #left{margin-bottom:10px}
 summary{padding:10px 0;cursor:pointer}
 .foot{text-align:center}
+#payBox{width:min(400px,calc(100% - 32px));padding:16px;border:1px solid #dce4e0;border-radius:12px;color:inherit}
+#payBox::backdrop{background:rgba(0,0,0,.45)}
+#payInfo{min-height:42px;margin:8px 0 0}
+#payInfo.bad{color:#a32d2d}
 .foot a{display:inline-block;padding:12px;font-size:14px;color:#0F6E56}
 #err{color:#a32d2d;min-height:24px;font-size:14px}
 </style>
@@ -92,6 +96,17 @@ summary{padding:10px 0;cursor:pointer}
   </div>
   <div class="foot"><a href="privacy.html">Privacy policy</a></div>
 </main>
+<dialog id="payBox" aria-labelledby="payTitle">
+  <form id="payForm" novalidate>
+    <strong id="payTitle"></strong>
+    <label for="payAmount">Amount received (₹)</label><input id="payAmount" type="number" min="1" inputmode="numeric">
+    <p id="payInfo" class="small" aria-live="polite"></p>
+    <div class="acts">
+      <button class="main" type="submit">Save</button>
+      <button type="button" id="payCancel">Cancel</button>
+    </div>
+  </form>
+</dialog>
 <script>
 const KEY='monthly-dues-v1', BAD='monthly-dues-damaged', $=id=>document.getElementById(id);
 const monthKey=d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0');
@@ -120,11 +135,12 @@ function setRate(p,from,amount){
 function cleanOne(p){
   const amount=Math.round(Number(p.amount));
   if(!p.name||!(amount>0)||!okMonth(p.start)) throw new Error('Bad record');
-  const paid={}, rates={};
+  const paid={}, part={}, rates={};
   for(const [k,v] of Object.entries(p.paid||{})) if(okMonth(k)&&Number(v)>=0) paid[k]=Number(v);
+  for(const [k,v] of Object.entries(p.part||{})) if(okMonth(k)&&Number(v)>0&&paid[k]==null) part[k]=Number(v);
   for(const [k,v] of Object.entries(p.rates||{})) if(okMonth(k)&&Number(v)>0) rates[k]=Number(v);
   if(!Object.keys(rates).length) rates[p.start]=amount;
-  return {id:String(p.id||newId()),name:String(p.name),phone:mobile(p.phone)||String(p.phone||''),amount,start:p.start,stop:okMonth(p.stop)?p.stop:'',paid,rates};
+  return {id:String(p.id||newId()),name:String(p.name),phone:mobile(p.phone)||String(p.phone||''),amount,start:p.start,stop:okMonth(p.stop)?p.stop:'',paid,part,rates};
 }
 function cleanBackup(list){
   if(!Array.isArray(list)) throw new Error('Not a backup');
@@ -159,12 +175,32 @@ let people=[], view=now(), editing=null;
 
 // stop is the first month not to charge, or '' for a customer who has not left.
 const stopped=(p,month)=>Boolean(p.stop)&&month>=p.stop;
+// paid holds months that are settled. part holds what has come in for months that are not.
+const received=(p,k)=>p.paid[k]??p.part[k]??0;
+const dueFor=(p,k)=>p.paid[k]!=null?0:Math.max(0,rate(p,k)-(p.part[k]||0));
 function unpaid(p){
   const out=[], last=view<now()?view:now();
-  for(let k=p.start;k<=last&&!stopped(p,k);k=shift(k,1)) if(p.paid[k]==null) out.push(k);
+  for(let k=p.start;k<=last&&!stopped(p,k);k=shift(k,1)) if(dueFor(p,k)) out.push(k);
   return out;
 }
-const owed=p=>unpaid(p).reduce((s,k)=>s+rate(p,k),0);
+const owed=p=>unpaid(p).reduce((s,k)=>s+dueFor(p,k),0);
+// Shares an amount across the unpaid months, oldest first.
+function share(p,amount){
+  const out=[];
+  for(const month of unpaid(p)){
+    const take=Math.min(amount,dueFor(p,month));
+    if(take>0) out.push({month,take});
+    amount-=take;
+  }
+  return out;
+}
+function undo(p,month){
+  if(!confirm('Undo the '+rs(received(p,month))+' received for '+label(month)+'?')) return;
+  change(list=>{
+    const q=list.find(x=>x.id===p.id);
+    if(q){delete q.paid[month]; delete q.part[month]}
+  });
+}
 function el(tag,cls,text){
   const e=document.createElement(tag);
   if(cls) e.className=cls;
@@ -174,42 +210,53 @@ function el(tag,cls,text){
 function draw(){
   const active=people.filter(p=>p.start<=view);
   $('month').textContent=label(view);
-  $('got').textContent=rs(active.reduce((s,p)=>s+(p.paid[view]||0),0));
+  $('got').textContent=rs(active.reduce((s,p)=>s+received(p,view),0));
   $('due').textContent=rs(active.reduce((s,p)=>s+owed(p),0));
   $('warn').hidden=!damaged().length;
   $('list').replaceChildren();
   // Customers who have left and have nothing due or paid this month go in their own list.
-  const gone=active.filter(p=>stopped(p,view)&&!owed(p)&&p.paid[view]==null);
+  const gone=active.filter(p=>stopped(p,view)&&!owed(p)&&!received(p,view));
   $('left').hidden=!gone.length;
   $('left').firstChild.textContent='Stopped customers ('+gone.length+')';
   $('leftList').replaceChildren();
   if(active.length===gone.length) $('list').append(el('p','small','No customers in this month. Add one below.'));
   active.forEach(p=>{
-    const months=unpaid(p), total=owed(p), phone=mobile(p.phone), isPaid=p.paid[view]!=null;
+    const months=unpaid(p), total=owed(p), phone=mobile(p.phone), isPaid=!dueFor(p,view);
     const card=el('div','card'), row=el('div','row'), info=el('div','info'), acts=el('div','acts');
     info.append(el('strong','',p.name),
       el('div','small',rs(rate(p,view))+' a month'+(total?' · '+rs(total)+' due':'')));
     const pay=el('button',isPaid?'paid':'main',isPaid?'Paid ✓':'Mark paid');
     pay.onclick=()=>{
-      if(isPaid&&!confirm('Undo this payment?')) return;
+      if(isPaid) return undo(p,view);
       change(list=>{
         const q=list.find(x=>x.id===p.id);
-        if(!q) return;
-        if(isPaid) delete q.paid[view];
-        else if(q.paid[view]==null) q.paid[view]=rate(q,view);
+        if(q&&dueFor(q,view)){q.paid[view]=rate(q,view); delete q.part[view]}
       });
     };
     row.append(info);
     if(isPaid||!stopped(p,view)) row.append(pay);
+    const parts=months.filter(k=>p.part[k]);
+    parts.forEach(k=>info.append(el('div','small',rs(p.part[k])+' received for '+label(k))));
     if(p.stop) info.append(el('div','small',(stopped(p,view)?'Stopped':'Stops')+' from '+label(p.stop)+
       (stopped(p,view)&&total?'. To mark old dues paid, go to '+months.map(label).join(', ')+'.':'')));
     if(total&&phone){
-      const msg='Namaste '+p.name+', '+rs(total)+' is due for '+months.map(label).join(', ')+'. Please pay when convenient. Thank you.';
+      const msg='Namaste '+p.name+', '+rs(total)+' is due for '+months.map(label).join(', ')+
+        (parts.length?' ('+rs(parts.reduce((s,k)=>s+p.part[k],0))+' already received)':'')+'. Please pay when convenient. Thank you.';
       const a=el('a','btn','WhatsApp reminder');
       a.href='https://wa.me/91'+phone+'?text='+encodeURIComponent(msg);
       a.target='_blank'; a.rel='noopener';
       acts.append(a);
     }
+    if(total){
+      const some=el('button','','Part payment');
+      some.onclick=()=>openPay(p);
+      acts.append(some);
+    }
+    parts.forEach(k=>{
+      const b=el('button','','Undo '+rs(p.part[k]));
+      b.onclick=()=>undo(p,k);
+      acts.append(b);
+    });
     const edit=el('button','','Edit'), del=el('button','','Delete');
     edit.onclick=()=>startEdit(p);
     del.onclick=()=>{
@@ -221,6 +268,47 @@ function draw(){
     $(gone.includes(p)?'leftList':'list').append(card);
   });
 }
+let payer=null;
+function payInfo(text,bad){$('payInfo').textContent=text; $('payInfo').className=bad?'small bad':'small'}
+function openPay(p){
+  payer=p; $('payForm').reset();
+  $('payTitle').textContent='Payment from '+p.name;
+  showShare();
+  $('payBox').showModal();
+}
+// Shows where the amount will go. Returns the amount, or 0 if it cannot be saved.
+function showShare(){
+  const amount=Math.round(Number($('payAmount').value)), total=owed(payer);
+  if(amount>total) return payInfo('That is more than the '+rs(total)+' due.',true),0;
+  if(!(amount>0)) return payInfo(rs(total)+' is due in all. A payment goes to the oldest month first.'),0;
+  payInfo('For '+share(payer,amount).map(x=>label(x.month)+' '+rs(x.take)).join(', ')+'. '+
+    (amount<total?rs(total-amount)+' will still be due.':'Nothing will be due.'));
+  return amount;
+}
+$('payAmount').oninput=showShare;
+$('payCancel').onclick=()=>$('payBox').close();
+$('payForm').onsubmit=e=>{
+  e.preventDefault();
+  const amount=showShare();
+  if(!amount){
+    if(!(Number($('payAmount').value)>=1)) payInfo('Enter an amount above zero.',true);
+    return;
+  }
+  let latest=null;
+  const ok=change(list=>{
+    const q=list.find(x=>x.id===payer.id);
+    if(!q||amount>owed(q)){latest=q||{gone:true}; return}
+    for(const {month,take} of share(q,amount)){
+      const sum=(q.part[month]||0)+take;
+      if(take<dueFor(q,month)) q.part[month]=sum;
+      else{q.paid[month]=sum; delete q.part[month]}
+    }
+  });
+  if(!ok) return;
+  if(!latest) return $('payBox').close();
+  if(latest.gone) return payInfo('This customer was deleted in another window.',true);
+  payer=latest; showShare();
+};
 function startEdit(p){
   editing=p;
   $('formTitle').textContent='Edit customer';
@@ -250,7 +338,7 @@ $('form').onsubmit=e=>{
   if(stop&&stop<=start) return $('err').textContent='The month to stop charging must be after the first month.';
   let gone=false;
   const ok=change(list=>{
-    if(!editing) return list.push({id:newId(),name,phone,amount,start,stop:'',paid:{},rates:{[start]:amount}});
+    if(!editing) return list.push({id:newId(),name,phone,amount,start,stop:'',paid:{},part:{},rates:{[start]:amount}});
     const q=list.find(x=>x.id===editing.id);
     if(!q) return gone=true;
     if(name!==editing.name) q.name=name;
