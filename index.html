@@ -27,6 +27,7 @@ button,.btn{font:inherit;min-height:44px;padding:8px 14px;border:1px solid #b9c7
 .paid{background:#dff3e8;color:#085041}
 label{display:block;margin-top:10px;font-size:14px}
 input{width:100%;font:inherit;padding:10px;border:1px solid #b9c7c0;border-radius:8px}
+#warn{border-color:#a32d2d}
 #err{color:#a32d2d;min-height:24px;font-size:14px}
 </style>
 </head>
@@ -44,6 +45,14 @@ input{width:100%;font:inherit;padding:10px;border:1px solid #b9c7c0;border-radiu
     <div class="card"><div class="small">Collected</div><div class="big" id="got"></div></div>
     <div class="card"><div class="small">Pending, with old dues</div><div class="big" id="due"></div></div>
   </div>
+  <div id="warn" class="card" role="alert" hidden>
+    <strong>Some saved records are damaged</strong>
+    <p class="small">They cannot be shown, but a copy has been kept. Your other customers are safe. Restore your last backup, or save the damaged copy to repair it.</p>
+    <div class="acts">
+      <button id="warnSave">Save damaged copy</button>
+      <button id="warnClear">Remove warning</button>
+    </div>
+  </div>
   <div id="list"></div>
 
   <form id="form" class="card" novalidate>
@@ -51,6 +60,10 @@ input{width:100%;font:inherit;padding:10px;border:1px solid #b9c7c0;border-radiu
     <label for="name">Name</label><input id="name" autocomplete="off">
     <label for="phone">WhatsApp number (10 digits, optional)</label><input id="phone" type="tel">
     <label for="amount">Monthly amount (₹)</label><input id="amount" type="number" min="1" inputmode="numeric">
+    <div id="fromBox" hidden>
+      <label for="from">New amount applies from</label><input id="from" type="month">
+      <div class="small">Months before this keep the old amount. To correct a mistake, choose the first month.</div>
+    </div>
     <label for="start">First month to charge</label><input id="start" type="month">
     <div id="err" aria-live="polite"></div>
     <div class="acts">
@@ -70,33 +83,76 @@ input{width:100%;font:inherit;padding:10px;border:1px solid #b9c7c0;border-radiu
   </div>
 </main>
 <script>
-const KEY='monthly-dues-v1', $=id=>document.getElementById(id);
+const KEY='monthly-dues-v1', BAD='monthly-dues-damaged', $=id=>document.getElementById(id);
 const monthKey=d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0');
 const shift=(k,n)=>{const [y,m]=k.split('-').map(Number);return monthKey(new Date(y,m-1+n,1))};
 const label=k=>{const [y,m]=k.split('-').map(Number);return new Date(y,m-1,1).toLocaleDateString('en-IN',{month:'long',year:'numeric'})};
 const rs=n=>'₹'+Math.round(n).toLocaleString('en-IN');
 const okMonth=k=>/^20\d\d-(0[1-9]|1[0-2])$/.test(k);
 
-function clean(list){
-  if(!Array.isArray(list)) throw new Error('Not a backup');
-  return list.map(p=>{
-    const amount=Math.round(Number(p.amount));
-    if(!p.name||!(amount>0)||!okMonth(p.start)) throw new Error('Bad record');
-    const paid={};
-    for(const [k,v] of Object.entries(p.paid||{})) if(okMonth(k)&&Number(v)>=0) paid[k]=Number(v);
-    return {name:String(p.name),phone:String(p.phone||'').replace(/\D/g,'').slice(-10),amount,start:p.start,paid};
-  });
-}
-function load(){try{return clean(JSON.parse(localStorage.getItem(KEY)||'[]'))}catch{return []}}
-function save(){try{localStorage.setItem(KEY,JSON.stringify(people))}catch{alert('Could not save. Check your phone storage.')}}
+const now=()=>monthKey(new Date());
+const newId=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,8);
+// Returns the 10-digit mobile number, or '' if it is not one. A leading 0, 91 or 0091 is allowed.
+const mobile=s=>(String(s||'').replace(/\D/g,'').match(/^(?:0091|91|0)?([6-9]\d{9})$/)||[])[1]||'';
 
-let people=load(), view=monthKey(new Date()), editing=null;
+// rates holds the monthly amount by the month it started, like {'2026-10':500,'2026-12':600}.
+function rate(p,month){
+  const from=Object.keys(p.rates).sort();
+  return p.rates[from.filter(k=>k<=month).pop()||from[0]];
+}
+function setRate(p,from,amount){
+  if(from<=p.start) p.rates={};
+  for(const k of Object.keys(p.rates)) if(k>=from) delete p.rates[k];
+  p.rates[from<p.start?p.start:from]=amount;
+  p.amount=amount;
+}
+
+function cleanOne(p){
+  const amount=Math.round(Number(p.amount));
+  if(!p.name||!(amount>0)||!okMonth(p.start)) throw new Error('Bad record');
+  const paid={}, rates={};
+  for(const [k,v] of Object.entries(p.paid||{})) if(okMonth(k)&&Number(v)>=0) paid[k]=Number(v);
+  for(const [k,v] of Object.entries(p.rates||{})) if(okMonth(k)&&Number(v)>0) rates[k]=Number(v);
+  if(!Object.keys(rates).length) rates[p.start]=amount;
+  return {id:String(p.id||newId()),name:String(p.name),phone:mobile(p.phone)||String(p.phone||''),amount,start:p.start,paid,rates};
+}
+function cleanBackup(list){
+  if(!Array.isArray(list)) throw new Error('Not a backup');
+  return list.map(cleanOne);
+}
+
+function damaged(){try{return JSON.parse(localStorage.getItem(BAD))||[]}catch{return []}}
+// Reads the saved customers. Anything damaged is moved to its own place, never overwritten.
+function read(){
+  const raw=localStorage.getItem(KEY), good=[], bad=[];
+  let all=[];
+  try{all=JSON.parse(raw)||[]; if(!Array.isArray(all)) throw new Error('Not a list')}catch{all=[];bad.push(raw)}
+  for(const p of all) try{good.push(cleanOne(p))}catch{bad.push(p)}
+  if(bad.length) localStorage.setItem(BAD,JSON.stringify([...damaged(),...bad]));
+  if(bad.length||all.some(p=>!p.id)) localStorage.setItem(KEY,JSON.stringify(good));
+  return good;
+}
+function refresh(){
+  try{people=read()}catch{alert('Could not read your saved records. Check your phone storage.')}
+  draw();
+}
+// Every change starts from what is saved now, so another open window's changes are kept.
+function change(fn){
+  let ok=true;
+  try{const list=read(); fn(list); localStorage.setItem(KEY,JSON.stringify(list))}
+  catch{ok=false; alert('Could not save. Check your phone storage.')}
+  if(ok) refresh();
+  return ok;
+}
+
+let people=[], view=now(), editing=null;
 
 function unpaid(p){
-  const out=[];
-  for(let k=p.start;k<=view;k=shift(k,1)) if(p.paid[k]==null) out.push(k);
+  const out=[], last=view<now()?view:now();
+  for(let k=p.start;k<=last;k=shift(k,1)) if(p.paid[k]==null) out.push(k);
   return out;
 }
+const owed=p=>unpaid(p).reduce((s,k)=>s+rate(p,k),0);
 function el(tag,cls,text){
   const e=document.createElement(tag);
   if(cls) e.className=cls;
@@ -107,25 +163,30 @@ function draw(){
   const active=people.filter(p=>p.start<=view);
   $('month').textContent=label(view);
   $('got').textContent=rs(active.reduce((s,p)=>s+(p.paid[view]||0),0));
-  $('due').textContent=rs(active.reduce((s,p)=>s+unpaid(p).length*p.amount,0));
+  $('due').textContent=rs(active.reduce((s,p)=>s+owed(p),0));
+  $('warn').hidden=!damaged().length;
   $('list').replaceChildren();
   if(!active.length) $('list').append(el('p','small','No customers in this month. Add one below.'));
   active.forEach(p=>{
-    const months=unpaid(p), total=months.length*p.amount, isPaid=p.paid[view]!=null;
+    const months=unpaid(p), total=owed(p), phone=mobile(p.phone), isPaid=p.paid[view]!=null;
     const card=el('div','card'), row=el('div','row'), info=el('div','info'), acts=el('div','acts');
     info.append(el('strong','',p.name),
-      el('div','small',rs(p.amount)+' a month'+(total?' · '+rs(total)+' due':'')));
+      el('div','small',rs(rate(p,view))+' a month'+(total?' · '+rs(total)+' due':'')));
     const pay=el('button',isPaid?'paid':'main',isPaid?'Paid ✓':'Mark paid');
     pay.onclick=()=>{
-      if(isPaid){ if(!confirm('Undo this payment?')) return; delete p.paid[view]; }
-      else p.paid[view]=p.amount;
-      save(); draw();
+      if(isPaid&&!confirm('Undo this payment?')) return;
+      change(list=>{
+        const q=list.find(x=>x.id===p.id);
+        if(!q) return;
+        if(isPaid) delete q.paid[view];
+        else if(q.paid[view]==null) q.paid[view]=rate(q,view);
+      });
     };
     row.append(info,pay);
-    if(total&&p.phone){
+    if(total&&phone){
       const msg='Namaste '+p.name+', '+rs(total)+' is due for '+months.map(label).join(', ')+'. Please pay when convenient. Thank you.';
       const a=el('a','btn','WhatsApp reminder');
-      a.href='https://wa.me/91'+p.phone+'?text='+encodeURIComponent(msg);
+      a.href='https://wa.me/91'+phone+'?text='+encodeURIComponent(msg);
       a.target='_blank'; a.rel='noopener';
       acts.append(a);
     }
@@ -133,9 +194,8 @@ function draw(){
     edit.onclick=()=>startEdit(p);
     del.onclick=()=>{
       if(!confirm('Delete '+p.name+' and all payment history?')) return;
-      people=people.filter(x=>x!==p);
-      if(editing===p) resetForm();
-      save(); draw();
+      const ok=change(list=>{const i=list.findIndex(x=>x.id===p.id); if(i>=0) list.splice(i,1)});
+      if(ok&&editing&&editing.id===p.id) resetForm();
     };
     acts.append(edit,del); card.append(row,acts); $('list').append(card);
   });
@@ -145,46 +205,66 @@ function startEdit(p){
   $('formTitle').textContent='Edit customer';
   $('name').value=p.name; $('phone').value=p.phone;
   $('amount').value=p.amount; $('start').value=p.start;
+  $('from').value=now()<p.start?p.start:now(); $('fromBox').hidden=true;
   $('cancel').hidden=false;
   $('form').scrollIntoView();
 }
 function resetForm(){
   editing=null; $('form').reset(); $('start').value=view;
-  $('formTitle').textContent='Add customer'; $('cancel').hidden=true; $('err').textContent='';
+  $('formTitle').textContent='Add customer'; $('cancel').hidden=true; $('fromBox').hidden=true; $('err').textContent='';
 }
-$('form').oninput=()=>{$('err').textContent=''};
+const newAmount=()=>editing&&Math.round(Number($('amount').value))!==editing.amount;
+$('form').oninput=()=>{$('err').textContent=''; $('fromBox').hidden=!newAmount()};
 $('form').onsubmit=e=>{
   e.preventDefault();
-  const name=$('name').value.trim(), raw=$('phone').value.replace(/\D/g,'');
-  const phone=raw.slice(-10), amount=Math.round(Number($('amount').value)), start=$('start').value;
+  const name=$('name').value.trim(), raw=$('phone').value.trim();
+  const phone=mobile(raw), amount=Math.round(Number($('amount').value)), start=$('start').value, from=$('from').value;
   if(!name) return $('err').textContent='Enter a name.';
-  if(raw&&!/^[6-9]\d{9}$/.test(phone)) return $('err').textContent='Enter a valid 10-digit mobile number.';
+  if(raw&&!phone) return $('err').textContent='Check the mobile number. It should have 10 digits, with or without +91.';
   if(!(amount>0)) return $('err').textContent='Enter an amount above zero.';
   if(!okMonth(start)) return $('err').textContent='Choose the first month, like 2026-12.';
-  if(editing) Object.assign(editing,{name,phone,amount,start});
-  else people.push({name,phone,amount,start,paid:{}});
-  save(); resetForm(); draw();
+  if(newAmount()&&!okMonth(from)) return $('err').textContent='Choose the month the new amount applies from.';
+  let gone=false;
+  const ok=change(list=>{
+    if(!editing) return list.push({id:newId(),name,phone,amount,start,paid:{},rates:{[start]:amount}});
+    const q=list.find(x=>x.id===editing.id);
+    if(!q) return gone=true;
+    if(name!==editing.name) q.name=name;
+    if(phone!==editing.phone) q.phone=phone;
+    if(start!==editing.start) q.start=start;
+    if(newAmount()) setRate(q,from,amount);
+  });
+  if(gone) return $('err').textContent='This customer was deleted in another window. Press Cancel to add them again.';
+  if(ok) resetForm();
 };
 $('cancel').onclick=resetForm;
 $('prev').onclick=()=>{view=shift(view,-1);draw()};
 $('next').onclick=()=>{view=shift(view,1);draw()};
-$('backup').onclick=()=>{
-  const url=URL.createObjectURL(new Blob([JSON.stringify(people)],{type:'application/json'}));
-  const a=el('a'); a.href=url; a.download='monthly-dues-backup.json';
+function download(name,data){
+  const url=URL.createObjectURL(new Blob([JSON.stringify(data)],{type:'application/json'}));
+  const a=el('a'); a.href=url; a.download=name;
   document.body.append(a); a.click(); a.remove();
   setTimeout(()=>URL.revokeObjectURL(url),5000);
+}
+$('backup').onclick=()=>{refresh();download('monthly-dues-backup.json',people)};
+$('warnSave').onclick=()=>download('monthly-dues-damaged.json',damaged());
+$('warnClear').onclick=()=>{
+  if(!confirm('Delete the damaged copy? It cannot be recovered.')) return;
+  localStorage.removeItem(BAD); draw();
 };
 $('restore').onclick=()=>$('file').click();
 $('file').onchange=async e=>{
   const f=e.target.files[0]; if(!f) return;
   try{
-    const list=clean(JSON.parse(await f.text()));
-    if(confirm('Replace current records with '+list.length+' customers?')){people=list;save();resetForm();draw()}
+    const saved=cleanBackup(JSON.parse(await f.text()));
+    if(confirm('Replace current records with '+saved.length+' customers?')&&change(list=>{list.splice(0,list.length,...saved)})) resetForm();
   }catch{alert('This is not a valid backup file.')}
   e.target.value='';
 };
 if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(()=>{});
-resetForm(); draw();
+addEventListener('storage',refresh);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden) refresh()});
+resetForm(); refresh();
 </script>
 </body>
 </html>
