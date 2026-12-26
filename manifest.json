@@ -1,0 +1,14 @@
+{
+  "id": "/",
+  "name": "Monthly Dues",
+  "short_name": "Dues",
+  "description": "Track monthly customer payments and send reminders.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f3f6f4",
+  "theme_color": "#0F6E56",
+  "icons": [
+    {"src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"}
+  ]
+}
